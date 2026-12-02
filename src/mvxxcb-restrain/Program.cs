@@ -11,13 +11,41 @@ if (args.Length > 0 && args[0] == "--selftest")
 }
 
 // --- single instance: a second launch only activates the first one's panel ---
-using var single = new Mutex(true, "mvxxcb-restrain-single-instance", out bool firstInstance);
+// Acquisition retries for --elevated-child: the UAC-relaunched child boots
+// while the declining parent is still exiting and may hold the mutex for a
+// moment (auto-elevation handoff, see Elevation.cs).
+var isElevatedChild = args.Contains("--elevated-child");
+using var single = new Mutex(false, "mvxxcb-restrain-single-instance");
+var firstInstance = false;
+{
+    var deadline = DateTime.UtcNow.AddSeconds(isElevatedChild ? 6 : 0);
+    do
+    {
+        try { firstInstance = single.WaitOne(0); }
+        catch (AbandonedMutexException) { firstInstance = true; }
+        if (!firstInstance && DateTime.UtcNow < deadline) Thread.Sleep(150);
+    } while (!firstInstance && DateTime.UtcNow < deadline);
+}
 if (!firstInstance)
 {
     try { EventWaitHandle.OpenExisting("mvxxcb-restrain-activate").Set(); } catch { }
     return 0;
 }
 using var activateSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "mvxxcb-restrain-activate");
+
+// --- auto-elevation for manual launches (field: whole sessions ran
+// "elevated: False" after a shortcut start, losing SYSTEM-target observation) ---
+bool elevated = SessionMonitor.IsElevated();
+if (!elevated && !args.Contains("--no-elevate"))
+{
+    var outcome = Elevation.HandOffToElevatedInstance();
+    FileLogger.Write($"not elevated at startup - auto elevation: {outcome}");
+    if (outcome != "failed (no scheduled task and UAC declined) - continuing non-elevated")
+    {
+        single.ReleaseMutex();
+        return 0; // the elevated instance takes over (task or UAC child)
+    }
+}
 
 var options = new SchedulerOptions();
 var fullMask = ProcessThrottle.FullAffinityMask();
@@ -35,7 +63,6 @@ FlatButton toggleButton = null!;
 FlatButton feedbackButton = null!;
 ToolStripMenuItem toggleItem = null!;
 
-bool elevated = SessionMonitor.IsElevated();
 monitor.SetElevated(elevated);
 FileLogger.Write($"running elevated: {elevated}");
 if (elevated)
