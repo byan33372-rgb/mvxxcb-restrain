@@ -386,8 +386,8 @@ void WorkerLoop()
                 {
                     foreach (var entry in targets.Values)
                     {
-                        var bytes = IoSampler.GetCumulativeReadBytes(entry.Pid);
-                        if (bytes is null)
+                        var counters = IoSampler.GetCounters(entry.Pid);
+                        if (counters.ReadBytes is null)
                         {
                             entry.NullStreak++;
                             monitor.SampleDenied(entry.Pid, now);
@@ -412,8 +412,23 @@ void WorkerLoop()
                             }
                             catch { /* unreadable now: retry on the next probe */ }
                         }
-                        var result = entry.Engine.OnSample(bytes.Value, now, fg);
-                        monitor.EngineSample(entry.Pid, result.RateMBps, result.State.ToString(), now, dt);
+                        // Target CPU usage: delta of kernel+user time over the
+                        // wall window, as a share of the WHOLE machine (one
+                        // fully busy core on an N-core box = 100/N %). Same
+                        // handle path as the IO counters; observation only.
+                        double? cpuPct = null;
+                        if (counters.CpuSeconds is { } cpuSec)
+                        {
+                            if (entry.HaveCpu && cpuSec >= entry.LastCpuSec && dt > 0 && dt < 10)
+                            {
+                                var pct = (cpuSec - entry.LastCpuSec) / dt / Environment.ProcessorCount * 100;
+                                cpuPct = Math.Clamp(pct, 0, 100);
+                            }
+                            entry.LastCpuSec = cpuSec;
+                            entry.HaveCpu = true;
+                        }
+                        var result = entry.Engine.OnSample(counters.ReadBytes.Value, now, fg);
+                        monitor.EngineSample(entry.Pid, result.RateMBps, result.State.ToString(), now, dt, cpuPct);
                     }
                 }
             }
@@ -598,4 +613,6 @@ sealed class TargetEntry
     public DateTimeOffset LastObserveLostLog = DateTimeOffset.MinValue; // rate-limits sampler-outage logs
     public long? CreatedAtFiletime; // pid-reuse guard: the adopted process's identity
     public int IdentityTick; // periodic identity probe cadence (~4 samples = 2s)
+    public double LastCpuSec; // cumulative kernel+user seconds at the previous sample
+    public bool HaveCpu;      // first sample only establishes the CPU baseline
 }

@@ -91,7 +91,7 @@ public static class SelfTest
         }
         if (targets.Count == 0) return 2;
 
-        IoSampler.GetCumulativeReadBytes(targets[0].Proc.Id); // warm up the sampler
+        IoSampler.GetCounters(targets[0].Proc.Id); // warm up the sampler
 
         while (true)
         {
@@ -106,7 +106,7 @@ public static class SelfTest
                 // Liveness mirrors Program.cs: 10 consecutive unreadable IO
                 // counter ticks = gone. No Refresh()/HasExited - that pattern
                 // access-denies on protected processes and flaps.
-                var bytes = IoSampler.GetCumulativeReadBytes(ctx.Proc.Id);
+                var bytes = IoSampler.GetCounters(ctx.Proc.Id).ReadBytes;
                 if (bytes is null)
                 {
                     if (++ctx.NullStreak >= 10)

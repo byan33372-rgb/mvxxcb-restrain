@@ -86,7 +86,7 @@ public static class FeedbackExport
               session-start | session-summary   会话开始/总结落盘
               scanner-found pid= name=          发现并收养扫描进程
               scanner-gone  pid=                扫描进程消失
-              rate          pid= mbps= state=   速率样本(突发时每拍 + 空闲 10s 心跳) state: Idle/BurstIdle/Throttled/Probe
+              rate          pid= mbps= state= cpu=   速率样本(突发时每拍 + 空闲 10s 心跳) state: Idle/BurstIdle/Throttled/Probe; cpu 为目标进程占整机 CPU 百分比(0.4.7+)
               scheduler-throttle/probe/release/passthrough(桌面空闲放行)/throttle-failed/restore-failed
               scheduler-rethrottle              探测窗后再限速(扫描仍在进行,或 sticky 再武装)
               observe-denied pid=               采样被拒(权限不足,进程仍存活)

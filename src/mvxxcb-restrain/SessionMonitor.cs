@@ -26,6 +26,12 @@ public sealed class SessionMonitor
         public int Samples;
         public int DeniedSamples;
         public double ThrottledSeconds;
+        public bool HadCpuSamples;      // CPU counters were readable at least once
+        public double PeakCpuPct;       // peak share of the whole machine, %
+        public double CpuSecThrottled;  // sum of cpu%*dt inside throttle windows
+        public double CpuSecOther;      // ... and outside
+        public double CpuWinThrottled;  // dt sum inside throttle windows (CPU sampled)
+        public double CpuWinOther;      // ... and outside
         public DateTimeOffset FirstSeen;
         public DateTimeOffset LastSeen;
         public DateTimeOffset LastRateLog;
@@ -163,10 +169,16 @@ public sealed class SessionMonitor
         Append("scanner-gone", $"pid={pid}");
     }
 
-    /// <summary>Feed engine samples: rate, state, real dt of the sample window.</summary>
-    public void EngineSample(int pid, double mbps, string state, DateTimeOffset now, double dt)
+    /// <summary>
+    /// Feed engine samples: rate, state, real dt of the sample window, and the
+    /// target's CPU share (percent of the whole machine, null when unreadable).
+    /// CPU is split by scheduler state so the summary can answer "how much CPU
+    /// did the scanner get inside vs outside throttle windows".
+    /// </summary>
+    public void EngineSample(int pid, double mbps, string state, DateTimeOffset now, double dt, double? cpuPct)
     {
         bool logRate = false;
+        string? cpuText = null;
         lock (_gate)
         {
             if (!_scans.TryGetValue(pid, out var s)) return;
@@ -177,6 +189,22 @@ public sealed class SessionMonitor
             {
                 s.EstReadMB += mbps * dt;
                 if (state == "Throttled") s.ThrottledSeconds += dt;
+                if (cpuPct is { } cp && cp >= 0)
+                {
+                    s.HadCpuSamples = true;
+                    if (cp > s.PeakCpuPct) s.PeakCpuPct = cp;
+                    if (state == "Throttled")
+                    {
+                        s.CpuSecThrottled += cp / 100 * dt;
+                        s.CpuWinThrottled += dt;
+                    }
+                    else
+                    {
+                        s.CpuSecOther += cp / 100 * dt;
+                        s.CpuWinOther += dt;
+                    }
+                    cpuText = $"{cp:F1}%";
+                }
             }
             if (mbps > s.PeakMBps) s.PeakMBps = mbps;
             // persist rates: every burst sample, else a 10s heartbeat per scanner
@@ -186,7 +214,8 @@ public sealed class SessionMonitor
                 logRate = true;
             }
         }
-        if (logRate) Append("rate", $"pid={pid} mbps={mbps:F1} state={state}");
+        if (logRate)
+            Append("rate", $"pid={pid} mbps={mbps:F1} state={state}" + (cpuText is null ? "" : $" cpu={cpuText}"));
     }
 
     /// <summary>Sampler could not read this pid (denied or gone) - the observability signal.</summary>
@@ -381,7 +410,15 @@ public sealed class SessionMonitor
         sb.AppendLine($"本次调度: 限速施加 {th + re} 次（初限 {th} / 再限 {re}，累计 {scans.Sum(s => s.ThrottledSeconds) / 60:F1} 分钟）, 解除 {scans.Sum(s => s.Releases)} 次, 空闲放行 {scans.Sum(s => s.Passthroughs)} 次");
         foreach (var s in scans)
         {
-            sb.AppendLine($"  - {s.Name}: 活跃 {s.FirstSeen:HH:mm:ss}→{s.LastSeen:HH:mm:ss}, 估算读取 {s.EstReadMB / 1024:F2} GB, 峰值 {s.PeakMBps:F0} MB/s, 采样 {s.Samples} 次/被拒 {s.DeniedSamples} 次");
+            var cpuTail = "";
+            if (s.HadCpuSamples)
+            {
+                var thrAvg = s.CpuWinThrottled > 0 ? s.CpuSecThrottled / s.CpuWinThrottled * 100 : 0;
+                var othAvg = s.CpuWinOther > 0 ? s.CpuSecOther / s.CpuWinOther * 100 : 0;
+                // 整机占比: 一个满载核心在 N 核机器上 = 100/N %
+                cpuTail = $", CPU 峰值 {s.PeakCpuPct:F0}% / 限速期均 {thrAvg:F1}% / 其余均 {othAvg:F1}%";
+            }
+            sb.AppendLine($"  - {s.Name}: 活跃 {s.FirstSeen:HH:mm:ss}→{s.LastSeen:HH:mm:ss}, 估算读取 {s.EstReadMB / 1024:F2} GB, 峰值 {s.PeakMBps:F0} MB/s, 采样 {s.Samples} 次/被拒 {s.DeniedSamples} 次{cpuTail}");
         }
         sb.AppendLine($"磁盘状态: {DiskStatusLine()}");
         if (appendFailures > 0)
